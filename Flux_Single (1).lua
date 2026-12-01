@@ -229,6 +229,7 @@ broomSpeed=35,
 speedGlitch=false,
 glitchSpeed=35,
 silentAim=false,
+aimRadius=20,
 espRoles=false,
 theme="Black",
 font="",
@@ -2104,40 +2105,37 @@ end
 end
 end)
 
--- ---------- Silent Aim ----------
-local cacheT,cachePos,cachePart=0,nil,nil
-local function aimPos()
-if os.clock()-cacheT<0.03 then return cachePos,cachePart end
-cacheT=os.clock()
-cachePos,cachePart=nil,nil
-local cam=WS.CurrentCamera
-if not cam then return nil end
-local myRole=roleOf(LP)
-local best,bestAng
+-- ---------- Silent Aim (only redirects when you aim near the target) ----------
+local roleCache={}
+local function roleFast(pl)
+local c=roleCache[pl]
+local now=os.clock()
+if c and now-c.t<0.25 then return c.r end
+local r=roleOf(pl)
+roleCache[pl]={t=now,r=r}
+return r
+end
+local function aimPos(orig)
+if typeof(orig)~="Vector3" then return nil end
+local rad=SET.aimRadius
+local myRole=roleFast(LP)
+local best,bestD
 for _,pl in ipairs(Plrs:GetPlayers()) do
 if pl~=LP then
 local ch=pl.Character
 local r,h=rootOf(ch),humOf(ch)
-if r and h and h.Health>0 then
-if myRole~="Murderer" and roleOf(pl)=="Murderer" then
-best=r
-break
-end
-local d=r.Position-cam.CFrame.Position
-if d.Magnitude>0.1 then
-local ang=math.acos(math.clamp(cam.CFrame.LookVector:Dot(d.Unit),-1,1))
-if not bestAng or ang<bestAng then best,bestAng=r,ang end
-end
+if r and h and h.Health>0 and (myRole=="Murderer" or roleFast(pl)=="Murderer") then
+local d=(r.Position-orig).Magnitude
+if d<=rad and (not bestD or d<bestD) then best,bestD=r,d end
 end
 end
 end
 if not best then return nil end
 local ping=0
 pcall(function() ping=LP:GetNetworkPing() end)
-local lead=math.clamp(ping+0.04,0,0.35)
-cachePos=best.Position+best.AssemblyLinearVelocity*lead
-cachePart=best
-return cachePos,cachePart
+local v=best.AssemblyLinearVelocity
+local lead=math.clamp(ping*0.6+0.02,0,0.18)
+return best.Position+Vector3.new(v.X,0,v.Z)*lead,best
 end
 ST.on=function() return SET.silentAim end
 ST.aim=aimPos
@@ -2160,10 +2158,11 @@ if (m=="FireServer" or m=="InvokeServer") and ST.on() and not checkcaller() and 
 local args=table.pack(...)
 local ok,mine=pcall(ST.mine,self)
 if ok and mine then
-local ok2,tp=pcall(ST.aim)
-if ok2 and tp then
 for i=1,args.n do
-if typeof(args[i])=="Vector3" then args[i]=tp break end
+if typeof(args[i])=="Vector3" then
+local ok2,tp=pcall(ST.aim,args[i])
+if ok2 and tp then args[i]=tp end
+break
 end
 end
 end
@@ -2175,10 +2174,13 @@ end))
 local oldIdx
 oldIdx=hookmetamethod(game,"__index",wrap(function(self,k)
 if self==mouse and (k=="Hit" or k=="Target") and ST.on() and not checkcaller() then
-local tp,part=ST.aim()
+local real=oldIdx(self,"Hit")
+if typeof(real)=="CFrame" then
+local tp,part=ST.aim(real.Position)
 if tp then
 if k=="Hit" then return CFrame.new(tp) end
 return part
+end
 end
 end
 return oldIdx(self,k)
@@ -2186,16 +2188,15 @@ end))
 end
 
 -- ---------- Speed Glitch ----------
-AK.Heartbeat:Connect(function()
+AK.Heartbeat:Connect(function(dt)
 if not SET.speedGlitch or BR.flying then return end
 local ch=LP.Character
 local h,r=humOf(ch),rootOf(ch)
 if not h or not r or h.Health<=0 then return end
-local md=h.MoveDirection
-if md.Magnitude>0 then
-local v=r.AssemblyLinearVelocity
-local sp=SET.glitchSpeed
-r.AssemblyLinearVelocity=Vector3.new(md.X*sp,v.Y,md.Z*sp)
+local md=Vector3.new(h.MoveDirection.X,0,h.MoveDirection.Z)
+if md.Magnitude>0.01 then
+local extra=math.max(SET.glitchSpeed-h.WalkSpeed,0)
+if extra>0 then r.CFrame=r.CFrame+md.Unit*extra*dt end
 end
 end)
 
@@ -2349,6 +2350,18 @@ K.Text=msg
 end)
 end
 
+-- ---------- Aim radius slider row ----------
+function Av.mm2Radius(Q)
+local r=new("Frame",{BackgroundColor3=C.field,Size=UD(1,0,0,46),LayoutOrder=Q,Parent=AB})
+H(r,8) N(r)
+CG(r,8,"Aim zone",5,60,function() return SET.aimRadius end,function(v)
+SET.aimRadius=math.floor(v+0.5)
+AF()
+end,function(v) return tostring(math.floor(v+0.5)) .. " st" end,function()
+SET.aimRadius=20
+AF()
+end)
+end
 -- ---------- Speed slider row (same slider as Fly speed) ----------
 function Av.mm2Speed(Q)
 local r=new("Frame",{BackgroundColor3=C.field,Size=UD(1,0,0,46),LayoutOrder=Q,Parent=AB})
@@ -2843,7 +2856,8 @@ local FS={
 {group="MM2 Cheats  (new)"},
 {key="speedGlitch",name="Speed Glitch",desc="Run faster than normal, default speed 35"},
 {custom="mm2Speed"},
-{key="silentAim",name="Silent Aim",desc="Shots snap to the murderer, no FOV limit, with prediction"},
+{key="silentAim",name="Silent Aim",desc="Shot snaps to the murderer only when you aim near him"},
+{custom="mm2Radius"},
 {key="espRoles",name="ESP + Roles",desc="Murderer red, Sheriff blue, Innocent green"},
 {custom="mm2Fling"},
 {custom="mm2Tp"},
